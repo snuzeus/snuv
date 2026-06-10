@@ -8,13 +8,17 @@ import { KakaoTLink } from "@/components/chat/KakaoTLink";
 import { RepresentativeActions, type RepStep } from "@/components/chat/RepresentativeActions";
 import { useChat } from "@/hooks/useChat";
 import { useRequireUser } from "@/hooks/useUser";
+import { supabase } from "@/lib/supabase";
 import { DESTINATIONS } from "@/lib/constants";
 import type { DestinationId, Message } from "@/types";
 
-const MOCK_MEMBERS = [
-  { userId: "m1", name: "이영희", department: "전기공학부" },
-  { userId: "m2", name: "박민준", department: "컴퓨터공학부" },
-];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface Member {
+  userId: string;
+  name: string;
+  department: string;
+}
 
 function now() {
   return new Date().toISOString();
@@ -24,68 +28,152 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
   const { roomId } = use(params);
   const router = useRouter();
   const user = useRequireUser();
-  const { sendMessage, closeRoom } = useChat(roomId);
+  const { messages: chatMessages, sendMessage, closeRoom } = useChat(roomId);
+  const isRealRoom = UUID_RE.test(roomId);
 
   const [destination, setDestination] = useState<DestinationId>("nakseong4");
-  const [messages, setMessages] = useState<Message[]>([]);
+  // 입장 시 시스템 메시지 (로컬 전용 — DB 저장 안 함)
+  const [sysMessages, setSysMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
   const [step, setStep] = useState<RepStep>("taxi");
+  const [allMembers, setAllMembers] = useState<Member[]>([]);
+  // localStorage에서 즉시 초기화 (Supabase 로드 전에도 대표자 패널 표시)
+  const [representativeId, setRepresentativeId] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    const raw = localStorage.getItem("snuv_matching");
+    return raw ? (JSON.parse(raw).representativeId ?? null) : null;
+  });
   const bottomRef = useRef<HTMLDivElement>(null);
+  const initRef = useRef(false);
 
-  const allMembers = user.name
-    ? [{ userId: user.userId ?? "", name: user.name, department: user.department ?? "" }, ...MOCK_MEMBERS]
-    : MOCK_MEMBERS;
+  // 실제 룸: 멤버·대표자 로드
+  useEffect(() => {
+    if (!isRealRoom) return;
 
+    async function loadRoom() {
+      const { data: roomData } = await supabase
+        .from("rooms")
+        .select("representative_user_id, destination")
+        .eq("id", roomId)
+        .single();
+
+      if (roomData) {
+        setRepresentativeId(roomData.representative_user_id);
+        setDestination(roomData.destination as DestinationId);
+      }
+
+      const { data: members } = await supabase
+        .from("room_members")
+        .select("user_id, users(name, department)")
+        .eq("room_id", roomId);
+
+      if (members) {
+        setAllMembers(members.map((m) => ({
+          userId: m.user_id,
+          name: (m.users as { name: string; department: string } | null)?.name ?? "알 수 없음",
+          department: (m.users as { name: string; department: string } | null)?.department ?? "",
+        })));
+      }
+    }
+
+    loadRoom();
+  }, [roomId, isRealRoom]);
+
+  // 데모 룸(demo-room-001): 본인만 멤버
+  useEffect(() => {
+    if (isRealRoom || !user.userId) return;
+    setAllMembers([{ userId: user.userId, name: user.name ?? "나", department: user.department ?? "" }]);
+    setRepresentativeId(user.userId);
+  }, [isRealRoom, user.userId, user.name, user.department]);
+
+  // localStorage에서 목적지 읽기 (fallback)
   useEffect(() => {
     const raw = localStorage.getItem("snuv_matching");
-    const dest: DestinationId = raw ? JSON.parse(raw).destination : "nakseong4";
-    setDestination(dest);
+    if (raw) {
+      const dest = JSON.parse(raw).destination as DestinationId;
+      if (dest) setDestination(dest);
+    }
+  }, []);
 
-    if (!user.name) return;
-    setMessages([
-      { id: "sys-1", room_id: roomId, user_id: null, content: `🎉 그룹이 확정되었습니다!\n대표자: ${user.name}님`, message_type: "system", created_at: now() },
-      { id: "kakao-1", room_id: roomId, user_id: null, content: dest, message_type: "kakao_link", created_at: now() },
-      { id: "sys-2", room_id: roomId, user_id: null, content: `${user.name}님, 위 링크로 카카오T를 호출해주세요.\n호출 후 택시 번호를 입력해주세요.`, message_type: "system", created_at: now() },
+  // 시스템 메시지 초기화 (멤버 + 대표자 로드 후 1회)
+  useEffect(() => {
+    if (initRef.current || !user.name || allMembers.length === 0) return;
+    initRef.current = true;
+
+    const repMember = allMembers.find((m) => m.userId === representativeId);
+    const repName = repMember?.name ?? user.name;
+
+    setSysMessages([
+      {
+        id: "sys-1", room_id: roomId, user_id: null,
+        content: `🎉 그룹이 확정되었습니다!\n대표자: ${repName}님`,
+        message_type: "system", created_at: now(),
+      },
+      {
+        id: "kakao-1", room_id: roomId, user_id: null,
+        content: destination, message_type: "kakao_link", created_at: now(),
+      },
+      {
+        id: "sys-2", room_id: roomId, user_id: null,
+        content: "위 링크로 카카오T를 호출해 주세요.\n택시 도착 후 대표자가 안내드립니다.",
+        message_type: "system", created_at: now(),
+      },
     ]);
-  }, [user.name, roomId]);
+  }, [user.name, allMembers, representativeId, destination, roomId]);
 
+  // 방 종료 감지 — 모든 멤버 /home 이동
+  useEffect(() => {
+    if (!isRealRoom) return;
+    const channel = supabase
+      .channel(`room-close:${roomId}`)
+      .on("postgres_changes", {
+        event: "UPDATE",
+        schema: "public",
+        table: "rooms",
+        filter: `id=eq.${roomId}`,
+      }, (payload) => {
+        if ((payload.new as { status: string }).status === "closed") {
+          localStorage.removeItem("snuv_matching");
+          router.push("/home");
+        }
+      })
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [roomId, router, isRealRoom]);
+
+  // 새 메시지 도착 시 스크롤
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  }, [sysMessages.length, chatMessages.length]);
 
-  function addMsg(content: string, type: Message["message_type"]) {
-    setMessages((prev) => [...prev, {
-      id: crypto.randomUUID(), room_id: roomId,
-      user_id: type === "user" ? (user.userId ?? null) : null,
-      content, message_type: type, created_at: now(),
-    }]);
-  }
+  const isRepresentative = !!user.userId && user.userId === representativeId;
+  const allMessages = [...sysMessages, ...chatMessages];
 
   async function handleSend() {
     if (!input.trim()) return;
-    addMsg(input.trim(), "user");
     await sendMessage(input.trim(), "user");
     setInput("");
   }
 
+  // 대표자 액션 — sendMessage로 Supabase 저장 (모든 멤버가 Realtime으로 수신)
   function handleShareTaxi(taxiNumber: string) {
-    addMsg(`🚕 택시 번호: ${taxiNumber}`, "taxi_info");
-    addMsg("총 택시비를 입력해주세요. 1인당 금액을 자동으로 계산해드립니다.", "system");
+    sendMessage(`🚕 택시 번호: ${taxiNumber}`, "taxi_info");
+    sendMessage("총 택시비를 입력해주세요. 1인당 금액을 자동으로 계산해드립니다.", "system");
     setStep("fare");
   }
 
   function handleShareFare(totalFare: number, perPerson: number) {
-    addMsg(
+    sendMessage(
       `💰 총 택시비: ${totalFare.toLocaleString()}원\n1인당: ${perPerson.toLocaleString()}원 (${allMembers.length}명 기준)`,
       "account_info"
     );
-    addMsg("계좌번호를 입력해주세요.", "system");
+    sendMessage("계좌번호를 입력해주세요.", "system");
     setStep("account");
   }
 
   function handleShareAccount(accountNumber: string) {
-    addMsg(`💳 계좌번호: ${accountNumber}`, "account_info");
-    addMsg("위 계좌로 송금 후 대표자에게 알려주세요. 입금 확인 후 채팅방이 종료됩니다.", "system");
+    sendMessage(`💳 계좌번호: ${accountNumber}`, "account_info");
+    sendMessage("위 계좌로 송금 후 대표자에게 알려주세요. 입금 확인 후 채팅방이 종료됩니다.", "system");
     setStep("done");
   }
 
@@ -104,13 +192,17 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
           <p className="font-semibold text-gray-900 text-sm">
             {DESTINATIONS[destination]?.name ?? "채팅방"}
           </p>
-          <p className="text-xs text-gray-500">{allMembers.map((m) => m.name).join(" · ")}</p>
+          <p className="text-xs text-gray-500">
+            {allMembers.length > 0
+              ? allMembers.map((m) => m.name).join(" · ")
+              : "멤버 불러오는 중..."}
+          </p>
         </div>
       </header>
 
       {/* 메시지 */}
       <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-3">
-        {messages.map((msg) => {
+        {allMessages.map((msg) => {
           if (msg.message_type === "kakao_link") {
             return <KakaoTLink key={msg.id} destinationId={msg.content as DestinationId} />;
           }
@@ -129,14 +221,16 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
 
       {/* 하단 패널 */}
       <div className="bg-white border-t border-gray-100 px-4 py-3 shrink-0 flex flex-col gap-2">
-        <RepresentativeActions
-          step={step}
-          memberCount={allMembers.length}
-          onShareTaxi={handleShareTaxi}
-          onShareFare={handleShareFare}
-          onShareAccount={handleShareAccount}
-          onCloseRoom={handleCloseRoom}
-        />
+        {isRepresentative && (
+          <RepresentativeActions
+            step={step}
+            memberCount={allMembers.length}
+            onShareTaxi={handleShareTaxi}
+            onShareFare={handleShareFare}
+            onShareAccount={handleShareAccount}
+            onCloseRoom={handleCloseRoom}
+          />
+        )}
         <div className="flex gap-2">
           <input
             value={input}

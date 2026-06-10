@@ -54,6 +54,7 @@ export function useChat(roomId: string) {
     if (!isRealRoom) return;
     try {
       await supabase.from("messages").insert({
+        id: localMsg.id, // optimistic UUID 그대로 사용 → Realtime 중복 방지
         room_id: roomId,
         user_id: userId,
         content,
@@ -70,6 +71,7 @@ export function useChat(roomId: string) {
   }
 
   useEffect(() => {
+    store.setMessages([]); // 이전 방 메시지 초기화
     loadMessages();
     subscribeToMessages();
     return () => {

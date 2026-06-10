@@ -1,31 +1,29 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, X } from "lucide-react";
 import { WaitingStatus } from "@/components/track-b/WaitingStatus";
-import { useMatching } from "@/hooks/useMatching";
+import { useMatching, type WaitingEntry } from "@/hooks/useMatching";
 import { useRequireUser } from "@/hooks/useUser";
 import { DESTINATIONS } from "@/lib/constants";
-import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { canFormGroup } from "@/lib/matching-logic";
 import type { DestinationId, MinPassengers } from "@/types";
-
-const MOCK_WAITERS = [
-  { name: "이영희", department: "전기공학부", minPassengers: 3 as MinPassengers },
-  { name: "박민준", department: "컴퓨터공학부", minPassengers: 3 as MinPassengers },
-];
 
 export default function WaitingPage() {
   const router = useRouter();
   const user = useRequireUser();
-  const { requestId, destination, minPassengers, cancelMatching, subscribeToMatching } = useMatching();
+  const { destination, minPassengers, cancelMatching, subscribeToMatching, subscribeToWaitingList, confirmGroup } = useMatching();
   const [dots, setDots] = useState(0);
   const [matched, setMatched] = useState(false);
-  const [secondsLeft, setSecondsLeft] = useState(8);
-  const [runDemoMatch, setRunDemoMatch] = useState(false);
+  const [waitingEntries, setWaitingEntries] = useState<WaitingEntry[]>([]);
+  const confirmedRef = useRef(false);
 
-  // localStorage fallback
-  const [localMatching, setLocalMatching] = useState<{ destination: DestinationId; minPassengers: MinPassengers } | null>(null);
+  const [localMatching, setLocalMatching] = useState<{
+    destination: DestinationId;
+    minPassengers: MinPassengers;
+    requestId: string;
+  } | null>(null);
 
   // 브라우저 이탈 시 매칭 취소
   useEffect(() => {
@@ -33,29 +31,72 @@ export default function WaitingPage() {
       const raw = localStorage.getItem("snuv_matching");
       if (!raw) return;
       const { requestId: rid } = JSON.parse(raw);
-      if (rid) {
-        navigator.sendBeacon(`/api/cancel-matching?requestId=${rid}`);
-      }
+      if (rid) navigator.sendBeacon(`/api/cancel-matching?requestId=${rid}`);
       localStorage.removeItem("snuv_matching");
     }
     window.addEventListener("beforeunload", handleUnload);
     return () => window.removeEventListener("beforeunload", handleUnload);
   }, []);
 
+  // localStorage에서 매칭 정보 로드
   useEffect(() => {
     const raw = localStorage.getItem("snuv_matching");
     if (!raw) { router.replace("/track-b"); return; }
     setLocalMatching(JSON.parse(raw));
   }, [router]);
 
-  // Realtime 구독 (Supabase 설정 시 활성화)
+  // 내 요청이 다른 클라이언트에 의해 matched 처리됐을 때 감지
   useEffect(() => {
-    if (!requestId) return;
-    subscribeToMatching(requestId, (roomId) => {
+    if (!localMatching?.requestId) return;
+    subscribeToMatching(localMatching.requestId, (roomId) => {
+      if (confirmedRef.current) return;
+      confirmedRef.current = true;
       setMatched(true);
       setTimeout(() => router.push(`/chat/${roomId}`), 1500);
     });
-  }, [requestId]);
+  }, [localMatching?.requestId, router]);
+
+  // 실시간 대기자 목록 구독
+  useEffect(() => {
+    if (!localMatching?.destination) return;
+    subscribeToWaitingList(localMatching.destination, setWaitingEntries);
+  }, [localMatching?.destination]);
+
+  // 매칭 조건 충족 시 자동 확정
+  useEffect(() => {
+    if (confirmedRef.current || waitingEntries.length === 0 || !localMatching) return;
+    if (!canFormGroup(waitingEntries.map(r => ({ min_passengers: r.min_passengers })))) return;
+
+    confirmedRef.current = true;
+    setMatched(true);
+
+    const userRaw = localStorage.getItem("snuv_user");
+    const currentUserId = userRaw ? (JSON.parse(userRaw) as { userId: string }).userId : null;
+    if (!currentUserId) return;
+
+    confirmGroup(
+      localMatching.destination,
+      waitingEntries,
+      currentUserId,
+      localMatching.requestId
+    )
+      .then(({ roomId, representativeId: repId }) => {
+        // 채팅 페이지 진입 시 즉시 대표자 여부 알 수 있도록 저장
+        const raw = localStorage.getItem("snuv_matching");
+        if (raw) {
+          localStorage.setItem("snuv_matching", JSON.stringify({
+            ...JSON.parse(raw),
+            representativeId: repId,
+          }));
+        }
+        setTimeout(() => router.push(`/chat/${roomId}`), 1500);
+      })
+      .catch((err) => {
+        console.error("[WaitingPage] confirmGroup error:", err);
+        confirmedRef.current = false;
+        setMatched(false);
+      });
+  }, [waitingEntries, localMatching, router]);
 
   // 점 애니메이션
   useEffect(() => {
@@ -63,85 +104,15 @@ export default function WaitingPage() {
     return () => clearInterval(id);
   }, []);
 
-  // 데모 카운트다운
-  useEffect(() => {
-    if (!localMatching) return;
-    const interval = setInterval(() => {
-      setSecondsLeft((s) => {
-        if (s <= 1) {
-          clearInterval(interval);
-          setMatched(true);
-          setRunDemoMatch(true);
-          return 0;
-        }
-        return s - 1;
-      });
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [localMatching]);
-
-  // Supabase 연결 시 실제 룸 생성, 미연결 시 demo-room-001
-  useEffect(() => {
-    if (!runDemoMatch) return;
-    (async () => {
-      const matchingRaw = localStorage.getItem("snuv_matching");
-      const { destination: dest, requestId: rid } = matchingRaw ? JSON.parse(matchingRaw) : {};
-      const userRaw = localStorage.getItem("snuv_user");
-      const currentUserId = userRaw ? (JSON.parse(userRaw) as { userId: string }).userId : null;
-
-      if (!isSupabaseConfigured || !dest || !currentUserId) {
-        setTimeout(() => router.push("/chat/demo-room-001"), 1200);
-        return;
-      }
-
-      try {
-        // 같은 목적지의 기존 active 룸 확인 (여러 명이 동시에 확정될 때 하나의 룸으로 합류)
-        let roomId: string;
-        const { data: existing } = await supabase
-          .from("rooms")
-          .select("id")
-          .eq("destination", dest)
-          .eq("status", "active")
-          .maybeSingle();
-
-        if (existing) {
-          roomId = existing.id;
-        } else {
-          const { data: newRoom, error } = await supabase
-            .from("rooms")
-            .insert({ destination: dest, representative_user_id: currentUserId })
-            .select("id")
-            .single();
-          if (error) throw error;
-          roomId = newRoom.id;
-        }
-
-        await supabase
-          .from("room_members")
-          .upsert({ room_id: roomId, user_id: currentUserId }, { onConflict: "room_id,user_id" });
-
-        if (rid) {
-          await supabase
-            .from("matching_requests")
-            .update({ status: "matched", room_id: roomId })
-            .eq("id", rid);
-        }
-
-        setTimeout(() => router.push(`/chat/${roomId}`), 1200);
-      } catch (err) {
-        console.error("[WaitingPage] demo match error:", err);
-        setTimeout(() => router.push("/chat/demo-room-001"), 1200);
-      }
-    })();
-  }, [runDemoMatch, router]);
-
   const dest = (destination ?? localMatching?.destination) as DestinationId | undefined;
   const minP = (minPassengers ?? localMatching?.minPassengers) as MinPassengers | undefined;
 
-  const waiters = user.name && minP ? [
-    { name: user.name, department: user.department ?? "", minPassengers: minP, isMe: true },
-    ...MOCK_WAITERS,
-  ] : MOCK_WAITERS;
+  const waiters = waitingEntries.map(r => ({
+    name: r.users?.name ?? "대기자",
+    department: r.users?.department ?? "",
+    minPassengers: r.min_passengers,
+    isMe: r.user_id === user.userId,
+  }));
 
   if (!localMatching) return null;
 
@@ -176,10 +147,6 @@ export default function WaitingPage() {
                 <p className="font-bold text-gray-900 text-lg">동승자 찾는 중{".".repeat(dots)}</p>
                 {dest && <p className="text-sm text-gray-500 mt-1">{DESTINATIONS[dest]?.name}</p>}
               </div>
-              <div className="w-full bg-gray-100 rounded-xl px-4 py-2 flex items-center justify-between">
-                <span className="text-xs text-gray-500">데모 자동 매칭까지</span>
-                <span className="text-sm font-bold text-blue-600">{secondsLeft}초</span>
-              </div>
             </div>
 
             {dest && minP && (
@@ -192,10 +159,18 @@ export default function WaitingPage() {
               </div>
             )}
 
-            {dest && <WaitingStatus destination={dest} waiters={waiters} />}
+            {dest && (
+              waiters.length > 0
+                ? <WaitingStatus destination={dest} waiters={waiters} />
+                : (
+                  <div className="bg-white rounded-2xl border border-gray-100 p-6 text-center text-sm text-gray-400">
+                    대기자를 불러오는 중...
+                  </div>
+                )
+            )}
 
             <button
-              onClick={() => requestId ? cancelMatching(requestId) : router.push("/home")}
+              onClick={() => localMatching?.requestId ? cancelMatching(localMatching.requestId) : router.push("/home")}
               className="h-12 rounded-xl border border-gray-200 bg-white text-gray-500 text-sm font-medium flex items-center justify-center gap-2 hover:bg-gray-50 transition-colors"
             >
               <X className="w-4 h-4" />신청 취소

@@ -16,7 +16,10 @@ export const useChatStore = create<ChatState>((set) => ({
   messages: [],
   isRepresentative: false,
   setRoom: (roomId, isRepresentative) => set({ roomId, isRepresentative }),
-  addMessage: (message) => set((state) => ({ messages: [...state.messages, message] })),
+  addMessage: (message) => set((state) => {
+    if (state.messages.some((m) => m.id === message.id)) return state;
+    return { messages: [...state.messages, message] };
+  }),
   setMessages: (messages) => set({ messages }),
   clearChat: () => set({ roomId: null, messages: [], isRepresentative: false }),
 }));
