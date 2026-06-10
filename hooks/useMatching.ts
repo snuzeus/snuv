@@ -75,9 +75,27 @@ export function useMatching() {
       .on(
         "postgres_changes",
         { event: "UPDATE", schema: "public", table: "matching_requests", filter: `id=eq.${requestId}` },
-        (payload) => {
+        async (payload) => {
           const row = payload.new as { status: string; room_id: string };
-          if (row.status === "matched" && row.room_id) onMatched(row.room_id);
+          if (row.status !== "matched" || !row.room_id) return;
+
+          // rooms에서 representative_user_id를 읽어 localStorage에 저장
+          const { data: roomData } = await supabase
+            .from("rooms")
+            .select("representative_user_id")
+            .eq("id", row.room_id)
+            .single();
+          if (roomData?.representative_user_id) {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                ...JSON.parse(raw),
+                representativeId: roomData.representative_user_id,
+              }));
+            }
+          }
+
+          onMatched(row.room_id);
         }
       )
       .subscribe();
@@ -89,11 +107,14 @@ export function useMatching() {
   ) {
     async function fetch() {
       try {
+        // 30분 이내 요청만 유효 — 이전 세션의 stale waiting 요청 무시
+        const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
         const { data } = await supabase
           .from("matching_requests")
           .select("id, user_id, min_passengers, applied_at, users(name, department)")
           .eq("destination", destination)
           .eq("status", "waiting")
+          .gte("applied_at", cutoff)
           .order("applied_at", { ascending: true });
         if (data) onUpdate(data as unknown as WaitingEntry[]);
       } catch { /* Supabase 미설정 무시 */ }
@@ -174,9 +195,13 @@ export function useMatching() {
       roomId = inserted[0].id;
     }
 
+    // 그룹 전원을 room_members에 추가
     await supabase
       .from("room_members")
-      .upsert({ room_id: roomId, user_id: currentUserId }, { onConflict: "room_id,user_id" });
+      .upsert(
+        waitingRequests.map((r) => ({ room_id: roomId!, user_id: r.user_id })),
+        { onConflict: "room_id,user_id" }
+      );
 
     await supabase
       .from("matching_requests")

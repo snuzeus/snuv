@@ -43,6 +43,7 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
     const raw = localStorage.getItem("snuv_matching");
     return raw ? (JSON.parse(raw).representativeId ?? null) : null;
   });
+  const [showLeaveDialog, setShowLeaveDialog] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
   const initRef = useRef(false);
 
@@ -141,6 +142,17 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
     return () => { supabase.removeChannel(channel); };
   }, [roomId, router, isRealRoom]);
 
+  // 뒤로가기 인터셉트
+  useEffect(() => {
+    window.history.pushState(null, "", window.location.href);
+    const handlePopState = () => {
+      window.history.pushState(null, "", window.location.href);
+      setShowLeaveDialog(true);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
   // 새 메시지 도착 시 스크롤
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -185,6 +197,48 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
 
   return (
     <div className="h-dvh flex flex-col bg-gray-50 max-w-[430px] mx-auto">
+      {/* 나가기 확인 팝업 */}
+      {showLeaveDialog && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-end justify-center">
+          <div className="bg-white rounded-t-3xl w-full max-w-[430px] p-6 pb-10">
+            {isRepresentative ? (
+              <>
+                <h2 className="font-bold text-lg text-gray-900 mb-1">채팅방 나가기</h2>
+                <p className="text-sm text-gray-500 mb-6">
+                  대표자가 나가면 채팅방이 종료되지 않습니다.<br />종료하려면 하단의 "채팅방 종료" 버튼을 사용하세요.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setShowLeaveDialog(false)}
+                    className="flex-1 h-12 rounded-xl bg-gray-100 text-gray-700 font-semibold text-sm"
+                  >
+                    취소
+                  </button>
+                  <button
+                    onClick={() => { setShowLeaveDialog(false); router.push("/home"); }}
+                    className="flex-1 h-12 rounded-xl bg-red-500 text-white font-semibold text-sm"
+                  >
+                    나가기
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2 className="font-bold text-lg text-gray-900 mb-1">채팅방 나가기 불가</h2>
+                <p className="text-sm text-gray-500 mb-6">
+                  대표자가 채팅방을 종료하기 전에는 나갈 수 없어요.
+                </p>
+                <button
+                  onClick={() => setShowLeaveDialog(false)}
+                  className="w-full h-12 rounded-xl bg-blue-600 text-white font-semibold text-sm"
+                >
+                  확인
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {/* 헤더 */}
       <header className="h-14 bg-white border-b border-gray-100 flex items-center px-4 sticky top-0 z-50 shrink-0">
         <div className="w-9 h-9 -ml-2" />
