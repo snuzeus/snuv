@@ -70,8 +70,8 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
       if (members) {
         setAllMembers(members.map((m) => ({
           userId: m.user_id,
-          name: (m.users as { name: string; department: string } | null)?.name ?? "알 수 없음",
-          department: (m.users as { name: string; department: string } | null)?.department ?? "",
+          name: (m.users as unknown as { name: string; department: string } | null)?.name ?? "알 수 없음",
+          department: (m.users as unknown as { name: string; department: string } | null)?.department ?? "",
         })));
       }
     }

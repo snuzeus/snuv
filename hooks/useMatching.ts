@@ -95,7 +95,7 @@ export function useMatching() {
           .eq("destination", destination)
           .eq("status", "waiting")
           .order("applied_at", { ascending: true });
-        if (data) onUpdate(data as WaitingEntry[]);
+        if (data) onUpdate(data as unknown as WaitingEntry[]);
       } catch { /* Supabase 미설정 무시 */ }
     }
 
@@ -154,11 +154,10 @@ export function useMatching() {
       .insert({ destination, representative_user_id: repUserId })
       .select("id");
 
-    let roomId: string;
+    let roomId: string | null = null;
 
     if (insertError || !inserted?.length) {
       // race condition: 다른 클라이언트가 동시에 방을 만드는 중 — 최대 3초 폴링
-      let polled = false;
       for (let i = 0; i < 6; i++) {
         await new Promise((r) => setTimeout(r, 500));
         const { data } = await supabase
@@ -168,9 +167,9 @@ export function useMatching() {
           .not("room_id", "is", null)
           .limit(1)
           .maybeSingle();
-        if (data?.room_id) { roomId = data.room_id; polled = true; break; }
+        if (data?.room_id) { roomId = data.room_id; break; }
       }
-      if (!polled) throw new Error(`룸 생성 실패: ${insertError?.message ?? "데이터 없음"}`);
+      if (!roomId) throw new Error(`룸 생성 실패: ${insertError?.message ?? "데이터 없음"}`);
     } else {
       roomId = inserted[0].id;
     }
@@ -184,7 +183,7 @@ export function useMatching() {
       .update({ status: "matched", room_id: roomId })
       .in("id", groupIds);
 
-    return { roomId, representativeId: repUserId };
+    return { roomId: roomId!, representativeId: repUserId };
   }
 
   function unsubscribe() {
