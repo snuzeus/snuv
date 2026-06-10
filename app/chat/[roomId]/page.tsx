@@ -203,9 +203,9 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
           <div className="bg-white rounded-t-3xl w-full max-w-[430px] p-6 pb-10">
             {isRepresentative ? (
               <>
-                <h2 className="font-bold text-lg text-gray-900 mb-1">채팅방 나가기</h2>
+                <h2 className="font-bold text-lg text-gray-900 mb-1">채팅방 종료</h2>
                 <p className="text-sm text-gray-500 mb-6">
-                  대표자가 나가면 채팅방이 종료되지 않습니다.<br />종료하려면 하단의 "채팅방 종료" 버튼을 사용하세요.
+                  대표자가 나가면 채팅방이 종료되고<br />모든 멤버가 홈으로 이동합니다.
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -215,7 +215,7 @@ export default function ChatPage({ params }: { params: Promise<{ roomId: string 
                     취소
                   </button>
                   <button
-                    onClick={() => { setShowLeaveDialog(false); router.push("/home"); }}
+                    onClick={handleCloseRoom}
                     className="flex-1 h-12 rounded-xl bg-red-500 text-white font-semibold text-sm"
                   >
                     나가기
